@@ -1,4 +1,4 @@
-;;; gridwin.el --- Janelas em grade balanceada e layout mestre, estilo tiling WM  -*- lexical-binding: t; -*-
+;;; gridwin.el --- Balanced grid and master window layouts, tiling-WM style  -*- lexical-binding: t; -*-
 
 ;; Version: 0.1
 ;; Package-Requires: ((emacs "27.1"))
@@ -6,116 +6,115 @@
 
 ;;; Commentary:
 
-;; Rearranja todas as janelas de um frame usando tanto o espaço
-;; horizontal quanto o vertical, em vez de empilhar N janelas
-;; estreitas lado a lado.
+;; Rearranges all windows of a frame using both horizontal and vertical
+;; space, instead of stacking N narrow windows side by side.
 ;;
 ;; Layouts:
 ;;
-;;   grid    Grade balanceada.  Testa todas as combinações de linhas x
-;;           colunas (com linhas/colunas de tamanhos diferentes quando N
-;;           não fecha uma grade perfeita) e escolhe a que deixa as
-;;           células mais próximas da proporção `gridwin-aspect-ratio'.
-;;           8 janelas num monitor 16:9 viram 2 linhas x 4 colunas.
+;;   grid    Balanced grid.  Tries every rows x columns combination
+;;           (with rows/columns of different sizes when N does not make
+;;           a perfect grid) and picks the one whose cells are closest
+;;           to the aspect ratio `gridwin-aspect-ratio'.  8 windows on a
+;;           16:9 monitor become 2 rows x 4 columns.
 ;;
-;;   bsp     Divisão binária recursiva: corta o retângulo ao meio no
-;;           lado mais comprido, depois corta cada metade, e assim por
-;;           diante.  Cada parte recebe área proporcional ao número de
-;;           janelas que vai conter.
+;;   bsp     Recursive binary partition: cuts the rectangle in half
+;;           along its longer side, then cuts each half, and so on.
+;;           Each part gets an area proportional to the number of
+;;           windows it will hold.
 ;;
-;;   master  Uma janela principal grande no canto superior esquerdo e
-;;           as demais em "L" pela borda direita e pela borda inferior.
+;;   master  One large main window in the top-left corner and the others
+;;           in an "L" along the right edge and the bottom edge.
 ;;
-;; As janelas formam um anel: no layout master, a ordem é a principal,
-;; depois a coluna da direita de cima para baixo, depois a faixa de
-;; baixo da direita para a esquerda.  `gridwin-cycle' gira os buffers
-;; por esse anel, de modo que o próximo buffer vai para a janela
-;; principal, como o "rotate" de um tiling window manager.
+;; The windows form a ring: in the master layout, the order is the main
+;; window, then the right column from top to bottom, then the bottom
+;; strip from right to left.  `gridwin-cycle' rotates the buffers along
+;; this ring, so that the next buffer goes to the main window, like the
+;; "rotate" of a tiling window manager.
 ;;
-;; Comandos principais:
+;; Main commands:
 ;;
-;;   `gridwin-arrange'         grade balanceada (C-u pergunta o frame)
-;;   `gridwin-master'          layout mestre    (C-u pergunta o frame)
-;;   `gridwin-toggle-layout'   alterna entre os dois
-;;   `gridwin-cycle'           próximo buffer vai para a janela principal
-;;   `gridwin-cycle-backward'  idem, no sentido contrário
-;;   `gridwin-promote'         joga a janela selecionada para a principal
-;;   `gridwin-focus-next'      move o foco pelo anel (sem mexer em buffers)
-;;   `gridwin-master-grow'     aumenta/diminui a janela principal
-;;   `gridwin-new-window'      acrescenta uma janela e refaz o layout
-;;   `gridwin-delete-window'   remove a janela selecionada e refaz o layout
+;;   `gridwin-arrange'         balanced grid   (C-u asks for the frame)
+;;   `gridwin-master'          master layout   (C-u asks for the frame)
+;;   `gridwin-toggle-layout'   switch between the two
+;;   `gridwin-cycle'           next buffer goes to the main window
+;;   `gridwin-cycle-backward'  same, in the opposite direction
+;;   `gridwin-promote'         swap the selected window with the main one
+;;   `gridwin-focus-next'      move focus along the ring (buffers stay)
+;;   `gridwin-master-grow'     grow/shrink the main window
+;;   `gridwin-new-window'      add a window and redo the layout
+;;   `gridwin-delete-window'   remove the selected window and redo the layout
 ;;
-;; Instalação:
+;; Installation:
 ;;
 ;;   (require 'gridwin)
 ;;   (keymap-global-set "C-c w" gridwin-command-map) ; Emacs 29+
-;;   ;; ou: (global-set-key (kbd "C-c w") gridwin-command-map)
-;;   (repeat-mode 1)   ; opcional: C-c w n n n ... para ciclar
+;;   ;; or: (global-set-key (kbd "C-c w") gridwin-command-map)
+;;   (repeat-mode 1)   ; optional: C-c w n n n ... to cycle
 ;;
-;; Teclas em `gridwin-command-map' (com `repeat-mode', as da segunda
-;; linha continuam valendo sem o prefixo):
+;; Keys in `gridwin-command-map' (with `repeat-mode', the ones on the
+;; second line keep working without the prefix):
 ;;
-;;   g grade      m mestre      SPC alterna   c nova janela   x remove
-;;   n/p ciclar   j/k foco      RET promove   l/h aumenta/diminui a principal
+;;   g grid       m master      SPC toggle    c new window    x delete
+;;   n/p cycle    j/k focus     RET promote   l/h grow/shrink the main window
 ;;
-;; As side windows (`display-buffer-in-side-window') ficam onde estão;
-;; só a área principal do frame é rearranjada.
+;; Side windows (`display-buffer-in-side-window') stay where they are;
+;; only the main area of the frame is rearranged.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
 
-;;;; Opções
+;;;; Options
 
 (defgroup gridwin nil
-  "Janelas em grade balanceada e layout mestre."
+  "Balanced grid and master window layouts."
   :group 'windows
   :prefix "gridwin-")
 
 (defcustom gridwin-aspect-ratio 1.0
-  "Proporção ideal (largura / altura) de cada janela, em unidades visuais.
-1.0 busca janelas \"quadradas\" na tela.  Valores maiores, como 1.6,
-favorecem janelas mais largas (bom para código com linhas longas)."
+  "Ideal aspect ratio (width / height) of each window, in visual units.
+1.0 aims for \"square\" windows on screen.  Larger values, such as 1.6,
+favor wider windows (good for code with long lines)."
   :type 'number)
 
 (defcustom gridwin-uniformity-weight 1.0
-  "Peso dado a janelas de tamanhos parecidos na escolha do layout.
-0 considera só a proporção de cada janela; valores maiores preferem
-grades regulares (por exemplo 3x4 para 12 janelas) e, no layout
-mestre, janelinhas de tamanhos iguais nas duas bordas."
+  "Weight given to windows of similar sizes when choosing the layout.
+0 considers only the aspect ratio of each window; larger values prefer
+regular grids (for example 3x4 for 12 windows) and, in the master
+layout, small windows of equal sizes on both edges."
   :type 'number)
 
 (defcustom gridwin-balanced-layout 'grid
-  "Algoritmo usado por `gridwin-arrange'.
-`grid' monta linhas e colunas alinhadas; `bsp' faz divisões
-binárias recursivas, cortando sempre o lado mais comprido."
-  :type '(choice (const :tag "Grade alinhada" grid)
-                 (const :tag "Divisão binária recursiva" bsp)))
+  "Algorithm used by `gridwin-arrange'.
+`grid' builds aligned rows and columns; `bsp' makes recursive binary
+partitions, always cutting the longer side."
+  :type '(choice (const :tag "Aligned grid" grid)
+                 (const :tag "Recursive binary partition" bsp)))
 
 (defcustom gridwin-master-fraction 0.6
-  "Fração da largura e da altura do frame ocupada pela janela principal."
+  "Fraction of the frame width and height taken by the main window."
   :type 'number)
 
 (defcustom gridwin-master-step 0.05
-  "Quanto `gridwin-master-grow' e `gridwin-master-shrink' alteram a fração."
+  "How much `gridwin-master-grow'/`gridwin-master-shrink' change the fraction."
   :type 'number)
 
 (defcustom gridwin-tty-char-ratio 2.0
-  "Altura / largura aproximada de uma célula de caractere no terminal.
-Em frames de terminal um \"pixel\" é um caractere, que costuma ser
-duas vezes mais alto do que largo; este fator corrige as proporções."
+  "Approximate height / width of a character cell in a terminal.
+On terminal frames a \"pixel\" is a character, which is usually twice
+as tall as it is wide; this factor corrects the proportions."
   :type 'number)
 
-;;;; Estado de uma janela
+;;;; Window state
 
 (cl-defstruct (gridwin--state (:constructor gridwin--state-make)
                               (:copier nil))
-  "O que uma janela mostra, para recriá-la noutro lugar."
+  "What a window shows, so it can be recreated elsewhere."
   buffer start point hscroll vscroll dedicated prev next)
 
 (defun gridwin--copy-buffer-history (entries)
-  "Copia ENTRIES (formato de `window-prev-buffers') com marcadores novos."
+  "Copy ENTRIES (`window-prev-buffers' format) with fresh markers."
   (delq nil
         (mapcar (lambda (e)
                   (when (buffer-live-p (nth 0 e))
@@ -125,7 +124,7 @@ duas vezes mais alto do que largo; este fator corrige as proporções."
                 entries)))
 
 (defun gridwin--capture (window)
-  "Captura o estado de WINDOW."
+  "Capture the state of WINDOW."
   (gridwin--state-make
    :buffer (window-buffer window)
    :start (window-start window)
@@ -137,40 +136,40 @@ duas vezes mais alto do que largo; este fator corrige as proporções."
    :next (cl-remove-if-not #'buffer-live-p (window-next-buffers window))))
 
 (defun gridwin--apply (state window)
-  "Faz WINDOW mostrar o que está descrito em STATE."
+  "Make WINDOW show what STATE describes."
   (set-window-dedicated-p window nil)
   (set-window-buffer window (gridwin--state-buffer state))
   (when-let ((start (gridwin--state-start state)))
-    ;; NOFORCE: se o ponto não couber a partir daqui (a janela pode
-    ;; ter encolhido), o redisplay escolhe outro início.
+    ;; NOFORCE: if point does not fit from here (the window may have
+    ;; shrunk), redisplay picks another start.
     (set-window-start window start t))
   (when-let ((point (gridwin--state-point state)))
     (set-window-point window point))
   (set-window-hscroll window (or (gridwin--state-hscroll state) 0))
   (when-let ((vscroll (gridwin--state-vscroll state)))
     (set-window-vscroll window vscroll t))
-  ;; Depois de `set-window-buffer', que mexe no histórico.
+  ;; After `set-window-buffer', which touches the history.
   (set-window-prev-buffers window (gridwin--state-prev state))
   (set-window-next-buffers window (gridwin--state-next state))
   (set-window-dedicated-p window (gridwin--state-dedicated state)))
 
-;;;; Especificação de layout
+;;;; Layout specification
 ;;
-;; Uma SPEC é:
-;;   - um inteiro I: uma janela folha, que vai receber o I-ésimo estado;
-;;   - (:columns (PESO . SPEC) ...): filhos lado a lado;
-;;   - (:rows (PESO . SPEC) ...): filhos empilhados.
-;; O tamanho de cada filho é proporcional ao seu PESO.
+;; A SPEC is:
+;;   - an integer I: a leaf window, which will receive the I-th state;
+;;   - (:columns (WEIGHT . SPEC) ...): children side by side;
+;;   - (:rows (WEIGHT . SPEC) ...): children stacked.
+;; The size of each child is proportional to its WEIGHT.
 
 (defun gridwin--strip (direction indices)
-  "SPEC de uma faixa DIRECTION com folhas INDICES de pesos iguais."
+  "SPEC of a DIRECTION strip with leaves INDICES of equal weights."
   (cons direction (mapcar (lambda (i) (cons 1 i)) indices)))
 
 (defun gridwin--normalize (spec)
-  "Simplifica SPEC.
-Nós com um só filho viram o próprio filho, e nós aninhados na mesma
-direção são achatados (com os pesos reescalados), para que cada
-combinação de janelas do Emacs corresponda a um nó."
+  "Simplify SPEC.
+Nodes with a single child become that child, and nested nodes in the
+same direction are flattened (with weights rescaled), so that each
+combination of Emacs windows corresponds to one node."
   (if (integerp spec)
       spec
     (let* ((direction (car spec))
@@ -191,7 +190,7 @@ combinação de janelas do Emacs corresponda a um nó."
         (cdr (car kids))))))
 
 (defun gridwin--cells (spec width height)
-  "Folhas de SPEC num retângulo WIDTH x HEIGHT, como (ÍNDICE W H)."
+  "Leaves of SPEC in a WIDTH x HEIGHT rectangle, as (INDEX W H)."
   (if (integerp spec)
       (list (list spec width height))
     (let ((columns (eq (car spec) :columns))
@@ -204,15 +203,15 @@ combinação de janelas do Emacs corresponda a um nó."
               (cdr spec)))))
 
 (defun gridwin--score (spec width height min-width min-height &optional free)
-  "Nota de SPEC num retângulo WIDTH x HEIGHT (menor é melhor).
-Soma dois termos:
-- o desvio médio da proporção de cada janela em relação a
-  `gridwin-aspect-ratio', medido como |log(proporção / ideal)|, para
-  que \"2x larga demais\" e \"2x alta demais\" pesem igual;
-- `gridwin-uniformity-weight' vezes o desvio médio de log(área), para
-  que as janelas fiquem parecidas entre si.  As folhas cujos índices
-  estão em FREE (a janela principal) ficam fora deste termo.
-Retorna nil se alguma janela ficar menor que MIN-WIDTH x MIN-HEIGHT."
+  "Score of SPEC in a WIDTH x HEIGHT rectangle (lower is better).
+Sums two terms:
+- the mean deviation of each window's aspect ratio from
+  `gridwin-aspect-ratio', measured as |log(ratio / ideal)|, so that
+  \"2x too wide\" and \"2x too tall\" weigh the same;
+- `gridwin-uniformity-weight' times the mean deviation of log(area),
+  so that windows look alike.  Leaves whose indices are in FREE (the
+  main window) are left out of this term.
+Returns nil if any window would be smaller than MIN-WIDTH x MIN-HEIGHT."
   (let ((cells (gridwin--cells spec width height)))
     (unless (cl-some (lambda (c) (or (< (nth 1 c) min-width)
                                      (< (nth 2 c) min-height)))
@@ -229,8 +228,8 @@ Retorna nil se alguma janela ficar menor que MIN-WIDTH x MIN-HEIGHT."
 
 (defun gridwin--best (candidates width height min-width min-height
                                  &optional free)
-  "A SPEC de CANDIDATES com menor `gridwin--score'.
-WIDTH, HEIGHT, MIN-WIDTH, MIN-HEIGHT e FREE são repassados a ele."
+  "The SPEC in CANDIDATES with the lowest `gridwin--score'.
+WIDTH, HEIGHT, MIN-WIDTH, MIN-HEIGHT and FREE are passed on to it."
   (let (best best-score)
     (dolist (spec candidates)
       (let ((score (gridwin--score spec width height min-width min-height
@@ -238,19 +237,20 @@ WIDTH, HEIGHT, MIN-WIDTH, MIN-HEIGHT e FREE são repassados a ele."
         (when (and score (or (null best-score) (< score best-score)))
           (setq best spec best-score score))))
     (or best
-        (user-error "gridwin: não há espaço para tantas janelas neste frame"))))
+        (user-error "gridwin: not enough room for that many windows"))))
 
 (defun gridwin--distribute (n k)
-  "Reparte N janelas em K faixas o mais igual possível.
-As faixas que recebem uma janela a mais ficam por último, de modo que
-as primeiras janelas (as do canto superior esquerdo) ficam maiores."
+  "Split N windows into K strips as evenly as possible.
+Strips that get one extra window come last, so that the first windows
+(the ones in the top-left corner) end up larger."
   (let ((base (/ n k)) (extra (% n k)))
     (cl-loop for i below k
              collect (if (< i (- k extra)) base (1+ base)))))
 
 (defun gridwin--grid-candidates (n width height min-width min-height)
-  "Grades para N janelas em WIDTH x HEIGHT: K faixas de linhas ou colunas.
-Pula de cara as que deixariam janelas menores que MIN-WIDTH x MIN-HEIGHT."
+  "Grids for N windows in WIDTH x HEIGHT: K strips of rows or columns.
+Skips right away those that would leave windows smaller than
+MIN-WIDTH x MIN-HEIGHT."
   (cl-loop
    for major in '(:rows :columns)
    for minor = (if (eq major :rows) :columns :rows)
@@ -274,8 +274,8 @@ Pula de cara as que deixariam janelas menores que MIN-WIDTH x MIN-HEIGHT."
                             (gridwin--distribute n k)))))))
 
 (defun gridwin--bsp (n width height &optional offset)
-  "SPEC de divisão binária recursiva para N janelas em WIDTH x HEIGHT.
-OFFSET é o índice da primeira folha."
+  "Recursive binary partition SPEC for N windows in WIDTH x HEIGHT.
+OFFSET is the index of the first leaf."
   (let ((offset (or offset 0)))
     (if (= n 1)
         offset
@@ -294,14 +294,14 @@ OFFSET é o índice da primeira folha."
                                        (+ offset n1)))))))))
 
 (defun gridwin--master-candidates (n fraction)
-  "Layouts mestre para N janelas com a principal ocupando FRACTION.
-A principal é a folha 0.  As outras se dividem entre uma coluna à
-direita (índices 1..KR, de cima para baixo) e uma faixa embaixo, com
-os índices seguintes da direita para a esquerda, formando um anel
-contínuo em volta da principal.  O canto inferior direito pode
-pertencer à coluna ou à faixa; os dois casos são candidatos.
-Com três ou mais janelas além da principal, as duas bordas são
-sempre usadas, formando o L."
+  "Master layouts for N windows with the main one taking FRACTION.
+The main window is leaf 0.  The others are split between a column on
+the right (indices 1..KR, top to bottom) and a strip at the bottom,
+with the following indices from right to left, forming a continuous
+ring around the main window.  The bottom-right corner can belong to
+the column or to the strip; both cases are candidates.
+With three or more windows besides the main one, both edges are
+always used, forming the L."
   (if (= n 1)
       (list 0)
     (let ((f fraction) (g (- 1 fraction))
@@ -317,19 +317,19 @@ sempre usadas, formando o L."
         ((= kb 0) (list `(:columns (,f . 0) (,g . ,right))))
         ((= kr 0) (list `(:rows (,f . 0) (,g . ,bottom))))
         (t (list
-            ;; Coluna da direita com a altura toda.
+            ;; Right column with the full height.
             `(:columns (,f . (:rows (,f . 0) (,g . ,bottom)))
                        (,g . ,right))
-            ;; Faixa de baixo com a largura toda.
+            ;; Bottom strip with the full width.
             `(:rows (,f . (:columns (,f . 0) (,g . ,right)))
                     (,g . ,bottom)))))))))
 
-;;;; Montagem das janelas
+;;;; Assembling the windows
 
 (defun gridwin--realize (window spec &optional isolate)
-  "Divide WINDOW conforme SPEC e retorna uma alist (ÍNDICE . JANELA).
-Com ISOLATE, a primeira divisão cria uma combinação nova, separada das
-irmãs de WINDOW (por exemplo, side windows)."
+  "Split WINDOW according to SPEC and return an alist (INDEX . WINDOW).
+With ISOLATE, the first split creates a new combination, separate from
+the siblings of WINDOW (for example, side windows)."
   (if (integerp spec)
       (list (cons spec window))
     (let* ((horizontal (eq (car spec) :columns))
@@ -338,8 +338,8 @@ irmãs de WINDOW (por exemplo, side windows)."
            (remaining (float (apply #'+ (mapcar #'car kids))))
            (current window)
            pairs)
-      ;; Primeiro todas as divisões deste nível, para que os filhos
-      ;; fiquem numa única combinação; depois, a recursão.
+      ;; First all the splits of this level, so that the children end
+      ;; up in a single combination; then the recursion.
       (while (cdr kids)
         (let* ((weight (caar kids))
                (size (round (* (window-size current horizontal t)
@@ -356,7 +356,7 @@ irmãs de WINDOW (por exemplo, side windows)."
               (nreverse pairs)))))
 
 (defun gridwin--visual-size (window)
-  "Tamanho de WINDOW como (LARGURA . ALTURA) em unidades visuais."
+  "Size of WINDOW as (WIDTH . HEIGHT) in visual units."
   (let ((ratio (if (display-graphic-p (window-frame window))
                    1.0
                  gridwin-tty-char-ratio)))
@@ -364,15 +364,15 @@ irmãs de WINDOW (por exemplo, side windows)."
           (* ratio (window-pixel-height window)))))
 
 (defun gridwin--spec (layout n area sample)
-  "SPEC para LAYOUT com N janelas na janela AREA.
-SAMPLE é uma janela viva usada para estimar o tamanho mínimo."
+  "SPEC for LAYOUT with N windows in the window AREA.
+SAMPLE is a live window used to estimate the minimum size."
   (let* ((size (gridwin--visual-size area))
          (w (car size)) (h (cdr size))
          (ratio (/ h (window-pixel-height area)))
          (min-w (window-min-size sample t nil t))
          (min-h (* ratio (window-min-size sample nil nil t))))
     (when (> n (* (floor w min-w) (floor h min-h)))
-      (user-error "gridwin: não há espaço para %d janelas neste frame" n))
+      (user-error "gridwin: not enough room for %d windows in this frame" n))
     (pcase layout
       ('grid (gridwin--best (gridwin--grid-candidates n w h min-w min-h)
                             w h min-w min-h))
@@ -381,19 +381,19 @@ SAMPLE é uma janela viva usada para estimar o tamanho mínimo."
                 (gridwin--master-candidates
                  n (gridwin--master-fraction (window-frame area)))
                 w h min-w min-h '(0)))
-      (_ (error "gridwin: layout desconhecido: %S" layout)))))
+      (_ (error "gridwin: unknown layout: %S" layout)))))
 
 (defun gridwin--select (frame window)
-  "Seleciona WINDOW em FRAME, sem roubar o foco se FRAME não for o atual."
+  "Select WINDOW in FRAME, without stealing focus unless FRAME is current."
   (if (eq frame (selected-frame))
       (select-window window)
     (set-frame-selected-window frame window)))
 
 (defun gridwin--layout (frame states layout &optional select)
-  "Recria a área principal de FRAME com uma janela para cada STATES.
-LAYOUT é `grid', `bsp' ou `master'.  SELECT é o índice do estado
-cuja janela fica selecionada.  Se algo der errado, a configuração
-anterior é restaurada.  Retorna as janelas novas, na ordem do anel."
+  "Recreate the main area of FRAME with one window for each of STATES.
+LAYOUT is `grid', `bsp' or `master'.  SELECT is the index of the state
+whose window ends up selected.  If anything goes wrong, the previous
+configuration is restored.  Returns the new windows, in ring order."
   (let* ((windows (gridwin--windows frame))
          (first (car windows))
          (main (window-main-window frame))
@@ -406,8 +406,8 @@ anterior é restaurada.  Retorna as janelas novas, na ordem do anel."
             (let ((ignore-window-parameters t)
                   (window-combination-resize nil)
                   (window-combination-limit nil))
-              ;; Um buffer neutro enquanto dividimos, para que nada
-              ;; como `window-size-fixed' atrapalhe.
+              ;; A neutral buffer while splitting, so that nothing like
+              ;; `window-size-fixed' gets in the way.
               (set-window-dedicated-p first nil)
               (set-window-buffer first scratch)
               (set-window-parameter first 'window-preserved-size nil)
@@ -430,24 +430,24 @@ anterior é restaurada.  Retorna as janelas novas, na ordem do anel."
            (set-window-configuration config (not (eq frame (selected-frame))))
            (if (eq (car err) 'user-error)
                (signal (car err) (cdr err))
-             (user-error "gridwin: não foi possível montar o layout: %s"
+             (user-error "gridwin: could not build the layout: %s"
                          (error-message-string err)))))
       (kill-buffer scratch))
     ring))
 
-;;;; O anel de janelas
+;;;; The window ring
 
 (defun gridwin--windows (frame)
-  "Janelas vivas da área principal de FRAME (sem side windows)."
+  "Live windows of the main area of FRAME (excluding side windows)."
   (cl-remove-if (lambda (w) (window-parameter w 'window-side))
                 (window-list frame 'nomini (frame-first-window frame))))
 
 (defun gridwin--ring (frame)
-  "Janelas da área principal de FRAME na ordem do anel.
-A ordem vem do índice gravado pelo último layout.  Uma janela sem
-índice (criada depois, com \\[split-window-below] por exemplo) entra
-logo depois da janela que a precede na ordem do Emacs, que é a janela
-de onde ela foi dividida."
+  "Windows of the main area of FRAME in ring order.
+The order comes from the index recorded by the last layout.  A window
+with no index (created later, with \\[split-window-below] for example)
+goes right after the window that precedes it in Emacs order, which is
+the window it was split from."
   (let ((key -1.0) (seq 0) keyed)
     (dolist (w (gridwin--windows frame))
       (let ((index (window-parameter w 'gridwin-index)))
@@ -460,17 +460,17 @@ de onde ela foi dividida."
                                    (< (cadr a) (cadr b)))))))))
 
 (defun gridwin--master-fraction (frame)
-  "Fração da janela principal em FRAME."
+  "Fraction of the main window in FRAME."
   (or (frame-parameter frame 'gridwin-master-fraction)
       gridwin-master-fraction))
 
 (defun gridwin--current-layout (frame)
-  "Último layout aplicado em FRAME, ou `gridwin-balanced-layout'."
+  "Last layout applied in FRAME, or `gridwin-balanced-layout'."
   (or (frame-parameter frame 'gridwin-layout) gridwin-balanced-layout))
 
 (defun gridwin--relayout (frame layout &optional states select)
-  "Aplica LAYOUT em FRAME.
-Sem STATES, usa as janelas atuais na ordem do anel e mantém a seleção."
+  "Apply LAYOUT in FRAME.
+Without STATES, uses the current windows in ring order and keeps the selection."
   (let* ((frame (window-normalize-frame frame))
          (ring (gridwin--ring frame)))
     (gridwin--layout frame
@@ -481,7 +481,7 @@ Sem STATES, usa as janelas atuais na ordem do anel e mantém a seleção."
                          0))))
 
 (defun gridwin--read-frame (ask)
-  "Retorna o frame atual, ou pergunta qual se ASK for não-nil."
+  "Return the current frame, or ask which one if ASK is non-nil."
   (if (not ask)
       (selected-frame)
     (let* ((frames (cl-remove-if (lambda (f) (or (not (frame-visible-p f))
@@ -490,7 +490,7 @@ Sem STATES, usa as janelas atuais na ordem do anel e mantém a seleção."
            (i 0)
            (alist (mapcar (lambda (f)
                             (cl-incf i)
-                            (cons (format "%d: %s  (%d janelas)" i
+                            (cons (format "%d: %s  (%d windows)" i
                                           (frame-parameter f 'name)
                                           (length (gridwin--windows f)))
                                   f))
@@ -498,34 +498,35 @@ Sem STATES, usa as janelas atuais na ordem do anel e mantém a seleção."
       (cdr (assoc (completing-read "Frame: " alist nil t) alist)))))
 
 (defun gridwin--ring-or-error ()
-  "O anel do frame atual e a posição da janela selecionada nele."
+  "The ring of the current frame and the position of the selected window in it."
   (let* ((ring (gridwin--ring (selected-frame)))
          (pos (cl-position (selected-window) ring)))
     (unless pos
-      (user-error "gridwin: a janela selecionada não faz parte do layout"))
+      (user-error "gridwin: the selected window is not part of the layout"))
     (cons ring pos)))
 
-;;;; Comandos
+;;;; Commands
 
 ;;;###autoload
 (defun gridwin-arrange (&optional frame)
-  "Rearranja as janelas de FRAME numa grade balanceada.
-Usa o algoritmo de `gridwin-balanced-layout'.  Com \\[universal-argument],
-pergunta qual frame."
+  "Rearrange the windows of FRAME into a balanced grid.
+Uses the algorithm of `gridwin-balanced-layout'.  With \\[universal-argument],
+asks which frame."
   (interactive (list (gridwin--read-frame current-prefix-arg)))
   (gridwin--relayout frame gridwin-balanced-layout))
 
 ;;;###autoload
 (defun gridwin-master (&optional frame)
-  "Rearranja FRAME com uma janela principal grande no canto superior esquerdo.
-As outras ficam em L pela borda direita e pela inferior.  A principal
-é a primeira janela do anel.  Com \\[universal-argument], pergunta qual frame."
+  "Rearrange FRAME with one large main window in the top-left corner.
+The others go in an L along the right and bottom edges.  The main
+window is the first one in the ring.  With \\[universal-argument], asks
+which frame."
   (interactive (list (gridwin--read-frame current-prefix-arg)))
   (gridwin--relayout frame 'master))
 
 ;;;###autoload
 (defun gridwin-toggle-layout (&optional frame)
-  "Alterna FRAME entre o layout mestre e a grade balanceada."
+  "Switch FRAME between the master layout and the balanced grid."
   (interactive (list (gridwin--read-frame current-prefix-arg)))
   (let ((frame (window-normalize-frame frame)))
     (gridwin--relayout frame
@@ -535,10 +536,10 @@ As outras ficam em L pela borda direita e pela inferior.  A principal
 
 ;;;###autoload
 (defun gridwin-cycle (&optional n)
-  "Gira os buffers pelo anel: o próximo vai para a janela principal.
-O buffer que estava na principal vai para a última posição do anel.
-A janela principal fica selecionada.  Com N, gira N posições;
-N negativo gira no sentido contrário."
+  "Rotate the buffers along the ring: the next one goes to the main window.
+The buffer that was in the main window goes to the last ring position.
+The main window ends up selected.  With N, rotates N positions;
+negative N rotates in the opposite direction."
   (interactive "p")
   (let* ((ring (gridwin--ring (selected-frame)))
          (len (length ring)))
@@ -552,16 +553,16 @@ N negativo gira no sentido contrário."
 
 ;;;###autoload
 (defun gridwin-cycle-backward (&optional n)
-  "Como `gridwin-cycle' com N, no sentido contrário.
-O último buffer do anel vai para a janela principal."
+  "Like `gridwin-cycle' with N, in the opposite direction.
+The last buffer of the ring goes to the main window."
   (interactive "p")
   (gridwin-cycle (- (or n 1))))
 
 ;;;###autoload
 (defun gridwin-promote ()
-  "Troca o buffer da janela selecionada com o da janela principal.
-Se a selecionada já é a principal, troca com a segunda do anel.
-Depois, seleciona a principal."
+  "Swap the buffer of the selected window with the one in the main window.
+If the selected window is already the main one, swaps with the second
+in the ring.  Then selects the main window."
   (interactive)
   (pcase-let ((`(,ring . ,pos) (gridwin--ring-or-error)))
     (when (cdr ring)
@@ -575,7 +576,7 @@ Depois, seleciona a principal."
 
 ;;;###autoload
 (defun gridwin-focus-next (&optional n)
-  "Seleciona a janela N posições adiante no anel, sem mexer nos buffers."
+  "Select the window N positions ahead in the ring, leaving buffers alone."
   (interactive "p")
   (let* ((ring (gridwin--ring (selected-frame)))
          (pos (or (cl-position (selected-window) ring) 0)))
@@ -583,14 +584,14 @@ Depois, seleciona a principal."
 
 ;;;###autoload
 (defun gridwin-focus-previous (&optional n)
-  "Seleciona a janela N posições para trás no anel."
+  "Select the window N positions back in the ring."
   (interactive "p")
   (gridwin-focus-next (- (or n 1))))
 
 ;;;###autoload
 (defun gridwin-master-grow (&optional n)
-  "Aumenta a janela principal em N passos de `gridwin-master-step'.
-Aplica o layout mestre se ele ainda não estiver ativo."
+  "Grow the main window by N steps of `gridwin-master-step'.
+Applies the master layout if it is not active yet."
   (interactive "p")
   (let* ((frame (selected-frame))
          (old (gridwin--master-fraction frame))
@@ -601,19 +602,19 @@ Aplica o layout mestre se ele ainda não estiver ativo."
       (user-error
        (set-frame-parameter frame 'gridwin-master-fraction old)
        (signal (car err) (cdr err))))
-    (message "Janela principal: %d%%" (round (* 100 new)))))
+    (message "Main window: %d%%" (round (* 100 new)))))
 
 ;;;###autoload
 (defun gridwin-master-shrink (&optional n)
-  "Diminui a janela principal em N passos de `gridwin-master-step'."
+  "Shrink the main window by N steps of `gridwin-master-step'."
   (interactive "p")
   (gridwin-master-grow (- (or n 1))))
 
 ;;;###autoload
 (defun gridwin-new-window (&optional buffer)
-  "Acrescenta uma janela logo depois da selecionada e refaz o layout.
-A janela nova mostra BUFFER, ou interativamente `other-buffer', e fica
-selecionada."
+  "Add a window right after the selected one and redo the layout.
+The new window shows BUFFER, or interactively `other-buffer', and ends up
+selected."
   (interactive)
   (let* ((frame (selected-frame))
          (ring (gridwin--ring frame))
@@ -630,19 +631,19 @@ selecionada."
 
 ;;;###autoload
 (defun gridwin-delete-window ()
-  "Remove a janela selecionada e refaz o layout com as que sobraram."
+  "Remove the selected window and redo the layout with the remaining ones."
   (interactive)
   (pcase-let* ((`(,ring . ,pos) (gridwin--ring-or-error))
                (frame (selected-frame)))
     (unless (cdr ring)
-      (user-error "gridwin: só resta uma janela"))
+      (user-error "gridwin: only one window left"))
     (let ((states (mapcar #'gridwin--capture ring)))
       (gridwin--layout frame
                        (append (cl-subseq states 0 pos) (nthcdr (1+ pos) states))
                        (gridwin--current-layout frame)
                        (min pos (- (length ring) 2))))))
 
-;;;; Teclas
+;;;; Keys
 
 (defvar gridwin-repeat-map
   (let ((map (make-sparse-keymap)))
@@ -654,8 +655,8 @@ selecionada."
     (define-key map (kbd "l") #'gridwin-master-grow)
     (define-key map (kbd "h") #'gridwin-master-shrink)
     map)
-  "Teclas que continuam valendo depois de um comando do gridwin.
-Requer `repeat-mode'.")
+  "Keys that keep working after a gridwin command.
+Requires `repeat-mode'.")
 
 (dolist (cmd '(gridwin-cycle gridwin-cycle-backward
                gridwin-focus-next gridwin-focus-previous
@@ -671,7 +672,7 @@ Requer `repeat-mode'.")
     (define-key map (kbd "c") #'gridwin-new-window)
     (define-key map (kbd "x") #'gridwin-delete-window)
     map)
-  "Mapa de prefixo do gridwin.  Ligue-o a uma tecla, por exemplo C-c w.")
+  "Gridwin prefix map.  Bind it to a key, for example C-c w.")
 
 (provide 'gridwin)
 ;;; gridwin.el ends here
