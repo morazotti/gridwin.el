@@ -139,14 +139,14 @@ as tall as it is wide; this factor corrects the proportions."
   "Make WINDOW show what STATE describes."
   (set-window-dedicated-p window nil)
   (set-window-buffer window (gridwin--state-buffer state))
-  (when-let ((start (gridwin--state-start state)))
+  (when-let* ((start (gridwin--state-start state)))
     ;; NOFORCE: if point does not fit from here (the window may have
     ;; shrunk), redisplay picks another start.
     (set-window-start window start t))
-  (when-let ((point (gridwin--state-point state)))
+  (when-let* ((point (gridwin--state-point state)))
     (set-window-point window point))
   (set-window-hscroll window (or (gridwin--state-hscroll state) 0))
-  (when-let ((vscroll (gridwin--state-vscroll state)))
+  (when-let* ((vscroll (gridwin--state-vscroll state)))
     (set-window-vscroll window vscroll t))
   ;; After `set-window-buffer', which touches the history.
   (set-window-prev-buffers window (gridwin--state-prev state))
